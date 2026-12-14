@@ -493,7 +493,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "800",
     color: Colors.brown,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   resetFilterText: {
@@ -672,7 +672,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "800",
     color: Colors.navy,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   catBadge: {
@@ -702,7 +702,7 @@ const styles = StyleSheet.create({
   bubbleText: {
     fontSize: 13,
     color: Colors.textDark,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
     lineHeight: 19,
   },
@@ -730,7 +730,7 @@ const styles = StyleSheet.create({
     padding: 10,
     fontSize: 12,
     color: Colors.textMuted,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   rabbiSuggestionItem: {
@@ -748,7 +748,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
     color: Colors.navy,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   rabbiSuggestionTextActive: {
@@ -777,7 +777,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
     color: Colors.navy,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   clearSmallText: {
@@ -821,7 +821,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 13,
     color: Colors.textDark,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   sendBtn: {

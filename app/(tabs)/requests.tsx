@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   Alert,
 } from "react-native";
 import { useRouter } from "expo-router";
+import * as Clipboard from "expo-clipboard";
 import { Colors } from "../../src/theme/colors";
 import { useApp } from "../../src/context/AppContext";
 import {
@@ -17,7 +18,7 @@ import {
   getWeekRangeTitle,
   toISODate,
 } from "../../src/utils/hebrewDate";
-import { ExamRequest } from "../../src/types";
+import { ExamRequest, Assignment } from "../../src/types";
 import { YeshivotManagementModal } from "../../src/components/YeshivotManagementModal";
 import { RabbisManagementModal } from "../../src/components/RabbisManagementModal";
 import { YeshivaSelector } from "../../src/components/YeshivaSelector";
@@ -34,7 +35,7 @@ function weekOffsetForISO(iso: string): number {
   return best;
 }
 
-/** בונה סיכום ימים קריא (לדוגמה: "ג׳ י״ג כסלו, ד׳ י״ד כסלו") */
+/** בונה סיכום ימים שנשמר בבקשה (לדוגמה: "ג׳ י״ג, ד׳ י״ד") */
 function buildDaysSummary(isos: string[]): string {
   const labels = new Map<string, string>();
   for (let off = OFFSET_MIN; off <= OFFSET_MAX; off++) {
@@ -44,6 +45,36 @@ function buildDaysSummary(isos: string[]): string {
   }
   return isos.map((iso) => labels.get(iso) || iso).join(", ");
 }
+
+/** מפה מתאריך (ISO) לשם היום בלבד (לדוגמה "ג׳"), להצגה ב"בקשות קיימות" */
+function buildDayNameMap(): Map<string, string> {
+  const names = new Map<string, string>();
+  for (let off = OFFSET_MIN; off <= OFFSET_MAX; off++) {
+    getWorkWeekDays(getSundayOfWeek(new Date(), off)).forEach((d) => {
+      names.set(d.iso, d.dayLabel);
+    });
+  }
+  return names;
+}
+
+type RequestSlot = {
+  id: string;
+  raw: ExamRequest;
+  studentsCount: number;
+  allDays: string[];
+  futureDays: string[];
+  daysLabel: string;
+  assigned: number;
+  assignments: Assignment[];
+};
+
+type YeshivaGroup = {
+  yeshivaId: string;
+  yeshivaName: string;
+  activeDaysCount: number;
+  slots: RequestSlot[];
+  allAssignments: Assignment[];
+};
 
 export default function RequestsScreen() {
   const router = useRouter();
@@ -77,6 +108,7 @@ export default function RequestsScreen() {
   const [saving, setSaving] = useState(false);
 
   const todayISO = useMemo(() => toISODate(new Date()), []);
+  const dayNameMap = useMemo(() => buildDayNameMap(), []);
 
   const currentSunday = useMemo(
     () => getSundayOfWeek(new Date(), weekOffset),
@@ -93,63 +125,97 @@ export default function RequestsScreen() {
   );
   const week2Days = useMemo(() => getWorkWeekDays(nextSunday), [nextSunday]);
 
+  // בקשות קיימות: מאוחדות לפי ישיבה, כל בקשה בנפרד ובסדר כרונולוגי,
+  // ולכל בקשה השיבוצים (והרבנים) שלה
   const groupedUpcomingRequests = useMemo(() => {
     const byYeshiva = new Map<
       string,
-      {
-        yeshivaId: string;
-        yeshivaName: string;
-        futureDaysSet: Set<string>;
-        slots: {
-          id: string;
-          raw: ExamRequest;
-          studentsCount: number;
-          remainingSummary: string;
-          futureDaysCount: number;
-        }[];
-      }
+      { yeshivaId: string; yeshivaName: string; slots: RequestSlot[] }
     >();
 
     for (const req of examRequests) {
       if (!Array.isArray(req.selectedDaysISO)) continue;
 
-      const futureDays = req.selectedDaysISO.filter((d) => d >= todayISO);
+      const allDays = [...req.selectedDaysISO].sort();
+      const futureDays = allDays.filter((d) => d >= todayISO);
       if (futureDays.length === 0) continue;
-
-      const summaryParts = (req.hebrewDaysSummary || "")
-        .split(",")
-        .map((part) => part.trim())
-        .filter(Boolean);
-
-      const remainingSummary = req.selectedDaysISO
-        .map((dayISO, idx) => ({ dayISO, label: summaryParts[idx] }))
-        .filter((item) => item.dayISO >= todayISO && item.label)
-        .map((item) => item.label)
-        .join(", ");
 
       const groupKey = req.yeshivaId || req.yeshivaName;
       if (!byYeshiva.has(groupKey)) {
         byYeshiva.set(groupKey, {
           yeshivaId: req.yeshivaId,
           yeshivaName: req.yeshivaName,
-          futureDaysSet: new Set<string>(),
           slots: [],
         });
       }
 
-      const group = byYeshiva.get(groupKey)!;
-      futureDays.forEach((d) => group.futureDaysSet.add(d));
-      group.slots.push({
+      byYeshiva.get(groupKey)!.slots.push({
         id: req.id,
         raw: req,
         studentsCount: req.studentsCount,
-        remainingSummary,
-        futureDaysCount: futureDays.length,
+        allDays,
+        futureDays,
+        daysLabel: futureDays
+          .map((iso) => dayNameMap.get(iso) || iso)
+          .join(", "),
+        assigned: 0,
+        assignments: [],
       });
     }
 
-    return Array.from(byYeshiva.values());
-  }, [examRequests, todayISO]);
+    const groups: YeshivaGroup[] = Array.from(byYeshiva.values()).map((g) => {
+      // הבקשות של הישיבה לפי היום הראשון שלהן
+      g.slots.sort((a, b) => a.futureDays[0].localeCompare(b.futureDays[0]));
+
+      // מחלקים כל שיבוץ לבקשה אחת בלבד, כדי שבקשות שחופפות בימים
+      // לא יספרו את אותו שיבוץ פעמיים: קודם לבקשה הראשונה שעדיין חסרים בה תלמידים.
+      const remaining = new Map<string, number>(
+        g.slots.map((s) => [s.id, s.studentsCount]),
+      );
+
+      const yeshivaAssignments = g.yeshivaId
+        ? assignments
+            .filter((a) => a.yeshivaId === g.yeshivaId)
+            .sort(
+              (a, b) =>
+                a.dateISO.localeCompare(b.dateISO) ||
+                a.timeSlot.localeCompare(b.timeSlot),
+            )
+        : [];
+
+      for (const a of yeshivaAssignments) {
+        const covering = g.slots.filter((s) => s.allDays.includes(a.dateISO));
+        if (covering.length === 0) continue;
+
+        const target =
+          covering.find((s) => (remaining.get(s.id) || 0) > 0) || covering[0];
+
+        target.assignments.push(a);
+        target.assigned += a.studentsCount;
+        remaining.set(target.id, (remaining.get(target.id) || 0) - a.studentsCount);
+      }
+
+      const activeDays = new Set<string>();
+      g.slots.forEach((s) => s.futureDays.forEach((d) => activeDays.add(d)));
+
+      // כל השיבוצים של הישיבה (מכל הבקשות), לפי תאריך ושעה - להעתקה כטקסט
+      const allAssignments = g.slots
+        .flatMap((s) => s.assignments)
+        .sort(
+          (a, b) =>
+            a.dateISO.localeCompare(b.dateISO) ||
+            a.timeSlot.localeCompare(b.timeSlot),
+        );
+
+      return { ...g, activeDaysCount: activeDays.size, allAssignments };
+    });
+
+    // הישיבות עצמן לפי הבקשה הקרובה ביותר שלהן
+    groups.sort((a, b) =>
+      a.slots[0].futureDays[0].localeCompare(b.slots[0].futureDays[0]),
+    );
+    return groups;
+  }, [examRequests, assignments, todayISO, dayNameMap]);
 
   const toggleDay = (iso: string) => {
     setSelectedDaysISO((prev) =>
@@ -256,6 +322,62 @@ export default function RequestsScreen() {
     );
   };
 
+  // ---- העתקת שיבוצי ישיבה כטקסט ----
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  /** טקסט מוכן לשליחה: שיבוצים עתידיים של הישיבה, מקובצים לפי תאריך */
+  const buildAssignmentsText = (group: YeshivaGroup): string => {
+    const upcoming = group.allAssignments.filter(
+      (a) => a.dateISO >= todayISO,
+    );
+    if (upcoming.length === 0) return "";
+
+    const lines: string[] = [`שיבוצי מבחנים - ${group.yeshivaName}`];
+    let currentDate = "";
+
+    for (const a of upcoming) {
+      if (a.dateISO !== currentDate) {
+        currentDate = a.dateISO;
+        lines.push("");
+        lines.push(a.hebrewDateStr || a.dateISO);
+      }
+      lines.push(
+        `• ${a.timeSlot} - הרב ${a.rabbiName} (${a.studentsCount} תלמידים)`,
+      );
+    }
+
+    return lines.join("\n");
+  };
+
+  const handleCopyAssignments = async (group: YeshivaGroup) => {
+    const text = buildAssignmentsText(group);
+    if (!text) {
+      Alert.alert(
+        "אין שיבוצים",
+        "אין עדיין שיבוצים עתידיים להעתקה עבור ישיבה זו.",
+      );
+      return;
+    }
+
+    try {
+      await Clipboard.setStringAsync(text);
+      const key = group.yeshivaId || group.yeshivaName;
+      setCopiedKey(key);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedKey(null), 2000);
+    } catch (err) {
+      console.warn("copy assignments error:", err);
+      Alert.alert("שגיאה", "לא ניתן להעתיק כרגע.");
+    }
+  };
+
   const isEditing = !!editingRequest;
 
   return (
@@ -287,7 +409,6 @@ export default function RequestsScreen() {
             </Text>
           </TouchableOpacity>
         </View>
-
       </View>
 
       {/* הוספה / עריכת בקשת מבחנים */}
@@ -394,7 +515,7 @@ export default function RequestsScreen() {
         ) : null}
       </View>
 
-      {/* בקשות קיימות מאוחדות לפי ישיבה */}
+      {/* בקשות קיימות מאוחדות לפי ישיבה (RTL) */}
       <View style={styles.card}>
         <Text style={styles.title}>
           בקשות קיימות ({groupedUpcomingRequests.length})
@@ -402,78 +523,113 @@ export default function RequestsScreen() {
         {groupedUpcomingRequests.length === 0 ? (
           <Text style={styles.mutedText}>אין בקשות עם ימים עתידיים.</Text>
         ) : (
-          groupedUpcomingRequests.map((group) => {
-            const assignedCount = assignments
-              .filter((a) => a.yeshivaId === group.yeshivaId)
-              .reduce((s, a) => s + a.studentsCount, 0);
+          groupedUpcomingRequests.map((group) => (
+            <View
+              key={group.yeshivaId || group.yeshivaName}
+              style={styles.reqItem}
+            >
+              <View style={styles.reqTopRow}>
+                <Text style={styles.reqYeshiva}>{group.yeshivaName}</Text>
+                <Text style={styles.reqMeta}>
+                  {group.activeDaysCount} ימים פעילים
+                </Text>
 
-            const totalStudents = group.slots.reduce(
-              (sum, slot) => sum + slot.studentsCount,
-              0,
-            );
-
-            return (
-              <View
-                key={group.yeshivaId || group.yeshivaName}
-                style={styles.reqItem}
-              >
-                <View style={styles.reqTopRow}>
-                  <Text style={styles.reqYeshiva}>{group.yeshivaName}</Text>
-                  <Text style={styles.reqDetails}>
-                    {group.futureDaysSet.size} ימים פעילים
+                <TouchableOpacity
+                  style={[
+                    styles.copyBtn,
+                    copiedKey === (group.yeshivaId || group.yeshivaName) &&
+                      styles.copyBtnDone,
+                  ]}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  onPress={() => handleCopyAssignments(group)}
+                >
+                  <Text
+                    style={[
+                      styles.copyBtnText,
+                      copiedKey === (group.yeshivaId || group.yeshivaName) &&
+                        styles.copyBtnTextDone,
+                    ]}
+                  >
+                    {copiedKey === (group.yeshivaId || group.yeshivaName)
+                      ? "הועתק ✓"
+                      : "העתק"}
                   </Text>
-                </View>
+                </TouchableOpacity>
+              </View>
 
-                <View style={styles.slotsList}>
-                  {group.slots.map((slot) => {
-                    const isBeingEdited = editingRequest?.id === slot.id;
-                    return (
-                      <View
-                        key={slot.id}
+              {group.slots.map((slot) => {
+                const isBeingEdited = editingRequest?.id === slot.id;
+                const isComplete = slot.assigned >= slot.studentsCount;
+
+                return (
+                  <View
+                    key={slot.id}
+                    style={[
+                      styles.requestBlock,
+                      isBeingEdited && styles.requestBlockEditing,
+                    ]}
+                  >
+                    <View style={styles.requestHeader}>
+                      <View style={styles.requestInfo}>
+                        <Text style={styles.requestTitle}>
+                          {slot.studentsCount} תלמידים
+                        </Text>
+                        <Text style={styles.requestDays}>
+                          ימים: {slot.daysLabel}
+                        </Text>
+                      </View>
+
+                      <View style={styles.slotActions}>
+                        <TouchableOpacity
+                          style={styles.editReqBtn}
+                          disabled={saving}
+                          onPress={() => startEdit(slot.raw)}
+                        >
+                          <Text style={styles.editReqText}>
+                            {isBeingEdited ? "בעריכה" : "ערוך"}
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={styles.deleteReqBtn}
+                          disabled={deletingRequestId === slot.id}
+                          onPress={() => handleDeleteRequest(slot.raw)}
+                        >
+                          <Text style={styles.deleteReqText}>
+                            {deletingRequestId === slot.id ? "..." : "מחק"}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    <View style={styles.assignedBox}>
+                      <Text
                         style={[
-                          styles.slotRow,
-                          isBeingEdited && styles.slotRowEditing,
+                          styles.assignedStats,
+                          isComplete && styles.assignedStatsDone,
                         ]}
                       >
-                        <Text style={styles.reqDetails}>
-                          • {slot.studentsCount} תלמידים
-                          {slot.remainingSummary
-                            ? ` — ${slot.remainingSummary}`
-                            : ` (${slot.futureDaysCount} ימים)`}
+                        שובצו {slot.assigned} מתוך {slot.studentsCount}
+                      </Text>
+
+                      {slot.assignments.length === 0 ? (
+                        <Text style={styles.noRabbiText}>
+                          טרם שובצו רבנים
                         </Text>
-
-                        <View style={styles.slotActions}>
-                          <TouchableOpacity
-                            style={styles.editReqBtn}
-                            disabled={saving}
-                            onPress={() => startEdit(slot.raw)}
-                          >
-                            <Text style={styles.editReqText}>
-                              {isBeingEdited ? "בעריכה" : "ערוך"}
-                            </Text>
-                          </TouchableOpacity>
-
-                          <TouchableOpacity
-                            style={styles.deleteReqBtn}
-                            disabled={deletingRequestId === slot.id}
-                            onPress={() => handleDeleteRequest(slot.raw)}
-                          >
-                            <Text style={styles.deleteReqText}>
-                              {deletingRequestId === slot.id ? "..." : "מחק"}
-                            </Text>
-                          </TouchableOpacity>
-                        </View>
-                      </View>
-                    );
-                  })}
-                </View>
-
-                <Text style={styles.reqAssigned}>
-                  שובצו בפועל: {assignedCount} מתוך {totalStudents}
-                </Text>
-              </View>
-            );
-          })
+                      ) : (
+                        slot.assignments.map((a) => (
+                          <Text key={a.id} style={styles.rabbiLine}>
+                            {dayNameMap.get(a.dateISO) || ""} {a.timeSlot} •
+                            הרב {a.rabbiName} • {a.studentsCount} תלמידים
+                          </Text>
+                        ))
+                      )}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          ))
         )}
       </View>
 
@@ -509,7 +665,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 10,
   },
-  title: { fontSize: 16, fontWeight: "800", color: Colors.navy },
+  title: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: Colors.navy,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
   manageYeshivotBtn: {
     flex: 1,
     backgroundColor: Colors.goldLight,
@@ -540,8 +702,19 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: Colors.navy,
   },
-  label: { fontSize: 13, fontWeight: "700", color: Colors.navy },
-  mutedText: { fontSize: 12, color: Colors.textMuted },
+  label: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: Colors.navy,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  mutedText: {
+    fontSize: 12,
+    color: Colors.textMuted,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
   editingYeshiva: {
     fontSize: 14,
     fontWeight: "800",
@@ -617,22 +790,77 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.background,
   },
   cancelEditText: { color: Colors.navy, fontWeight: "800", fontSize: 13 },
+
+  // ---- בקשות קיימות (RTL) ----
   reqItem: {
+    direction: "rtl",
     backgroundColor: Colors.background,
     padding: 10,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: Colors.border,
-    gap: 4,
+    gap: 8,
   },
   reqTopRow: {
+    direction: "rtl",
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     gap: 8,
   },
-  reqYeshiva: { fontSize: 14, fontWeight: "800", color: Colors.navy, flex: 1 },
+  reqYeshiva: {
+    fontSize: 14,
+    fontWeight: "800",
+    color: Colors.navy,
+    flex: 1,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  reqMeta: {
+    fontSize: 12,
+    color: Colors.brown,
+    writingDirection: "rtl",
+  },
+  requestBlock: {
+    direction: "rtl",
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 10,
+    padding: 8,
+    gap: 6,
+  },
+  requestBlockEditing: {
+    backgroundColor: Colors.goldLight,
+    borderColor: Colors.gold,
+  },
+  requestHeader: {
+    direction: "rtl",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 8,
+  },
+  requestInfo: {
+    flex: 1,
+    gap: 2,
+    alignItems: "flex-start", // ב-RTL: צד ימין
+  },
+  requestTitle: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: Colors.navy,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  requestDays: {
+    fontSize: 12,
+    color: Colors.brown,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
   slotActions: {
+    direction: "rtl",
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
@@ -663,22 +891,55 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: Colors.danger,
   },
-  reqDetails: { fontSize: 12, color: Colors.brown, flex: 1 },
-  reqAssigned: { fontSize: 12, fontWeight: "700", color: Colors.navy },
-  slotsList: {
-    gap: 6,
-    marginTop: 4,
+  assignedBox: {
+    direction: "rtl",
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+    paddingTop: 6,
+    gap: 2,
+    alignItems: "flex-start", // ב-RTL: צד ימין
   },
-  slotRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    gap: 8,
-    paddingVertical: 2,
+  assignedStats: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: Colors.brown,
+    textAlign: "right",
+    writingDirection: "rtl",
   },
-  slotRowEditing: {
-    backgroundColor: Colors.goldLight,
+  assignedStatsDone: {
+    color: Colors.success,
+  },
+  noRabbiText: {
+    fontSize: 11,
+    color: Colors.textMuted,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  rabbiLine: {
+    fontSize: 12,
+    color: Colors.navy,
+    fontWeight: "600",
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  copyBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 8,
-    paddingHorizontal: 6,
+    borderWidth: 1,
+    borderColor: Colors.navy,
+    backgroundColor: Colors.card,
+  },
+  copyBtnDone: {
+    backgroundColor: Colors.navy,
+  },
+  copyBtnText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: Colors.navy,
+    writingDirection: "rtl",
+  },
+  copyBtnTextDone: {
+    color: "#ffffff",
   },
 });

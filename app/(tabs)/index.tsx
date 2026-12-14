@@ -20,6 +20,7 @@ import {
 import { RabbiSelector } from "../../src/components/RabbiSelector";
 import { YeshivaSelector } from "../../src/components/YeshivaSelector";
 import { Assignment } from "../../src/types";
+import * as Clipboard from "expo-clipboard";
 
 type DraftAssignment = Omit<Assignment, "id" | "coordinatorId" | "createdAt">;
 
@@ -42,6 +43,17 @@ function addThirtyMinutes(slot: string): string {
   const nextH = String(Math.floor(totalMinutes / 60)).padStart(2, "0");
   const nextM = String(totalMinutes % 60).padStart(2, "0");
   return `${nextH}:${nextM}`;
+}
+
+/** הופך שיבוץ קיים לטיוטה (בלי שדות שהמערכת מוסיפה לבד) */
+function assignmentToDraft(a: Assignment): DraftAssignment {
+  const {
+    id: _id,
+    coordinatorId: _coordinatorId,
+    createdAt: _createdAt,
+    ...rest
+  } = a;
+  return rest as DraftAssignment;
 }
 
 export default function CalendarScreen() {
@@ -69,7 +81,10 @@ export default function CalendarScreen() {
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const todayISO = useMemo(() => toISODate(new Date()), []);
+  // עריכת שיבוץ קיים
+  const [editingAssignment, setEditingAssignment] = useState<Assignment | null>(
+    null,
+  );
 
   const currentSunday = useMemo(
     () => getSundayOfWeek(new Date(), weekOffset),
@@ -93,20 +108,30 @@ export default function CalendarScreen() {
   const selectedDayObj =
     allShownDays.find((d) => d.iso === selectedISO) || week1Days[0];
 
-  // רק ישיבות שיש להן בקשת מבחנים עם לפחות יום אחד שעוד לא עבר
+  // רק ישיבות שיש להן בקשת מבחנים ביום שנבחר בלוח השנה
   const eligibleYeshivot = useMemo(() => {
-    const yeshivaIdsWithFutureRequests = new Set(
+    const yeshivaIdsForSelectedDay = new Set(
       examRequests
         .filter(
           (req) =>
             Array.isArray(req.selectedDaysISO) &&
-            req.selectedDaysISO.some((dayISO) => dayISO >= todayISO),
+            req.selectedDaysISO.includes(selectedDayObj.iso),
         )
         .map((req) => req.yeshivaId),
     );
 
-    return yeshivot.filter((y) => yeshivaIdsWithFutureRequests.has(y.id));
-  }, [yeshivot, examRequests, todayISO]);
+    return yeshivot.filter((y) => yeshivaIdsForSelectedDay.has(y.id));
+  }, [yeshivot, examRequests, selectedDayObj.iso]);
+
+  // ברשימת הבחירה: הישיבות של היום, ובעריכה גם הישיבה הנוכחית של השיבוץ
+  const yeshivotForModal = useMemo(() => {
+    if (!editingAssignment) return eligibleYeshivot;
+    if (eligibleYeshivot.some((y) => y.id === editingAssignment.yeshivaId)) {
+      return eligibleYeshivot;
+    }
+    const current = yeshivot.find((y) => y.id === editingAssignment.yeshivaId);
+    return current ? [...eligibleYeshivot, current] : eligibleYeshivot;
+  }, [eligibleYeshivot, editingAssignment, yeshivot]);
 
   const dayAssignments = useMemo(
     () =>
@@ -119,32 +144,54 @@ export default function CalendarScreen() {
   const openModal = () => {
     setConflictError(null);
     setDrafts([]);
-    const firstRabbi = rabbis.find((r) => r.active !== false) || rabbis[0];
-    setSelectedRabbiId(firstRabbi?.id || "");
-    setSelectedRabbiName(firstRabbi?.name || "");
-    setSelectedYeshivaId(eligibleYeshivot[0]?.id || "");
+    setEditingAssignment(null);
+    // בלי ברירת מחדל: הבחירה נעשית דרך שדות החיפוש
+    setSelectedRabbiId("");
+    setSelectedRabbiName("");
+    setSelectedYeshivaId("");
     setTimeSlot("16:00");
     setStudentsCount("1");
     setModalVisible(true);
+  };
+
+  const openEditModal = (item: Assignment) => {
+    setConflictError(null);
+    setDrafts([]);
+    setEditingAssignment(item);
+    setSelectedRabbiId(item.rabbiId);
+    setSelectedRabbiName(item.rabbiName);
+    setSelectedYeshivaId(item.yeshivaId);
+    setTimeSlot(item.timeSlot);
+    setStudentsCount(String(item.studentsCount));
+    setModalVisible(true);
+  };
+
+  const closeModal = () => {
+    setDrafts([]);
+    setEditingAssignment(null);
+    setConflictError(null);
+    setModalVisible(false);
   };
 
   const buildCurrentDraft = ():
     | { ok: true; draft: DraftAssignment }
     | { ok: false; error: string } => {
     const rabbi = rabbis.find((r) => r.id === selectedRabbiId);
-    const yeshiva = eligibleYeshivot.find((y) => y.id === selectedYeshivaId);
+    const yeshiva = yeshivotForModal.find((y) => y.id === selectedYeshivaId);
     const count = parseInt(studentsCount, 10) || 1;
     const currentSlot = timeSlot.trim() || "16:00";
 
     if (!rabbi || !yeshiva) {
       return {
         ok: false,
-        error: "יש לבחור רב וישיבה מתוך הישיבות עם בקשות עתידיות.",
+        error: "יש לבחור רב וישיבה מהרשימות.",
       };
     }
 
+    // בעריכה, השיבוץ שאנחנו עורכים לא נחשב התנגשות עם עצמו
     const existsInDb = assignments.some(
       (a) =>
+        a.id !== editingAssignment?.id &&
         a.rabbiId === rabbi.id &&
         a.dateISO === selectedDayObj.iso &&
         a.timeSlot.trim() === currentSlot,
@@ -201,20 +248,15 @@ export default function CalendarScreen() {
   const handleSaveAllDrafts = async () => {
     const itemsToSave: DraftAssignment[] = [...drafts];
 
-    // אם השדות הנוכחיים מלאים, נכלול גם את השיבוץ הנוכחי בשמירה
-    const hasCurrentSelection = Boolean(selectedRabbiId && selectedYeshivaId);
-    if (hasCurrentSelection) {
+    // אם אחד מהשדות נבחר, נכלול גם את השיבוץ הנוכחי בשמירה (ונציג שגיאה אם חסר משהו)
+    const hasCurrentSelection = Boolean(selectedRabbiId || selectedYeshivaId);
+    if (hasCurrentSelection || itemsToSave.length === 0) {
       const built = buildCurrentDraft();
       if (!built.ok) {
         setConflictError(built.error);
         return;
       }
       itemsToSave.push(built.draft);
-    }
-
-    if (itemsToSave.length === 0) {
-      setConflictError("אין שיבוצים לשמירה.");
-      return;
     }
 
     try {
@@ -229,8 +271,55 @@ export default function CalendarScreen() {
         }
       }
 
-      setDrafts([]);
-      setModalVisible(false);
+      closeModal();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    const old = editingAssignment;
+    if (!old) return;
+
+    const built = buildCurrentDraft();
+    if (!built.ok) {
+      setConflictError(built.error);
+      return;
+    }
+
+    let deleted = false;
+    let added = false;
+
+    try {
+      setSaving(true);
+      setConflictError(null);
+
+      // מוחקים את הישן ואז מוסיפים את המעודכן, כדי שלא תהיה התנגשות עם עצמו.
+      // אם ההוספה נכשלת, מחזירים את השיבוץ המקורי.
+      await deleteAssignment(old.id);
+      deleted = true;
+
+      const res = await addAssignment(built.draft);
+      if (!res.ok) {
+        await addAssignment(assignmentToDraft(old));
+        setConflictError(
+          res.error || "לא ניתן לשמור את השינויים. השיבוץ המקורי נשמר.",
+        );
+        return;
+      }
+
+      added = true;
+      closeModal();
+    } catch (err) {
+      console.warn("edit assignment error:", err);
+      if (deleted && !added) {
+        try {
+          await addAssignment(assignmentToDraft(old));
+        } catch (restoreErr) {
+          console.warn("restore assignment error:", restoreErr);
+        }
+      }
+      setConflictError("לא ניתן לשמור את השינויים כרגע.");
     } finally {
       setSaving(false);
     }
@@ -270,6 +359,33 @@ export default function CalendarScreen() {
       })}
     </View>
   );
+
+  const isEditing = !!editingAssignment;
+
+  const handleCopyDayAssignments = async () => {
+    if (dayAssignments.length === 0) return;
+
+    const studentLines: string[] = [];
+    let index = 1;
+
+    for (const item of dayAssignments) {
+      const count = Math.max(1, Number(item.studentsCount) || 1);
+      const cleanRabbi = item.rabbiName.trim().replace(/^הרב\s+/, "");
+
+      for (let i = 0; i < count; i++) {
+        studentLines.push(
+          `${index++}. הרב ${cleanRabbi}, ${item.timeSlot} - ${item.yeshivaName}`,
+        );
+      }
+    }
+
+    const textToCopy = [
+      `מבחנים ליום ${selectedDayObj.fullHebrew}`,
+      ...studentLines,
+    ].join("\n");
+
+    await Clipboard.setStringAsync(textToCopy);
+  };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -322,9 +438,19 @@ export default function CalendarScreen() {
           <Text style={styles.selectedDateTitle}>
             {selectedDayObj.fullHebrew}
           </Text>
-          <TouchableOpacity style={styles.addBtn} onPress={openModal}>
-            <Text style={styles.addBtnText}>+ הוספת מבחנים</Text>
-          </TouchableOpacity>
+          <View style={styles.dayTopActions}>
+            {dayAssignments.length > 0 ? (
+              <TouchableOpacity
+                style={styles.copyBtn}
+                onPress={handleCopyDayAssignments}
+              >
+                <Text style={styles.copyBtnText}>העתק</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity style={styles.addBtn} onPress={openModal}>
+              <Text style={styles.addBtnText}>+ הוספת מבחנים</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={styles.divider} />
@@ -342,27 +468,42 @@ export default function CalendarScreen() {
                   שעה {item.timeSlot} • {item.studentsCount} תלמידים
                 </Text>
               </View>
-              <TouchableOpacity
-                onPress={() =>
-                  Alert.alert("ביטול שיבוץ", "להסיר שיבוץ זה מהלוח?", [
-                    { text: "ביטול", style: "cancel" },
-                    {
-                      text: "הסר",
-                      style: "destructive",
-                      onPress: () => deleteAssignment(item.id),
-                    },
-                  ])
-                }
-                style={styles.removeChip}
-              >
-                <Text style={styles.removeChipText}>הסר</Text>
-              </TouchableOpacity>
+
+              <View style={styles.assignmentActions}>
+                <TouchableOpacity
+                  onPress={() => openEditModal(item)}
+                  style={styles.editChip}
+                >
+                  <Text style={styles.editChipText}>ערוך</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={() =>
+                    Alert.alert("ביטול שיבוץ", "להסיר שיבוץ זה מהלוח?", [
+                      { text: "ביטול", style: "cancel" },
+                      {
+                        text: "הסר",
+                        style: "destructive",
+                        onPress: () => deleteAssignment(item.id),
+                      },
+                    ])
+                  }
+                  style={styles.removeChip}
+                >
+                  <Text style={styles.removeChipText}>הסר</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           ))
         )}
       </View>
 
-      <Modal visible={modalVisible} transparent animationType="slide">
+      <Modal
+        visible={modalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={closeModal}
+      >
         <View style={styles.modalBackdrop}>
           <ScrollView
             contentContainerStyle={styles.modalScrollContent}
@@ -370,7 +511,8 @@ export default function CalendarScreen() {
           >
             <View style={styles.modalCard}>
               <Text style={styles.modalTitle}>
-                שיבוץ בוחן — {selectedDayObj.fullHebrew}
+                {isEditing ? "עריכת שיבוץ" : "שיבוץ בוחן"} —{" "}
+                {selectedDayObj.fullHebrew}
               </Text>
 
               {conflictError && (
@@ -388,14 +530,14 @@ export default function CalendarScreen() {
                 }}
               />
 
-              {eligibleYeshivot.length === 0 ? (
+              {yeshivotForModal.length === 0 ? (
                 <Text style={styles.warnText}>
-                  אין ישיבות עם בקשות מבחנים עתידיות כרגע. יש להוסיף בקשה
+                  אין ישיבות עם בקשות מבחנים ליום הזה. יש להוסיף בקשה ליום זה
                   בלשונית ״בקשות״.
                 </Text>
               ) : (
                 <YeshivaSelector
-                  yeshivot={eligibleYeshivot}
+                  yeshivot={yeshivotForModal}
                   selectedYeshivaId={selectedYeshivaId}
                   onSelectYeshiva={(y) => setSelectedYeshivaId(y.id)}
                 />
@@ -424,7 +566,7 @@ export default function CalendarScreen() {
                 </View>
               </View>
 
-              <TouchableOpacity
+              {/* <TouchableOpacity
                 style={[styles.chainBtn, saving && styles.disabledBtn]}
                 disabled={saving}
                 onPress={handleQueueNextSlot}
@@ -432,7 +574,7 @@ export default function CalendarScreen() {
                 <Text style={styles.chainBtnText}>
                   + הוסף שיבוץ נוסף (אותו רב, ישיבה וחצי שעה אחרי)
                 </Text>
-              </TouchableOpacity>
+              </TouchableOpacity> */}
 
               {drafts.length > 0 ? (
                 <View style={styles.draftsBox}>
@@ -465,24 +607,24 @@ export default function CalendarScreen() {
               <View style={styles.modalActions}>
                 <TouchableOpacity
                   style={styles.cancelBtn}
-                  onPress={() => {
-                    setDrafts([]);
-                    setModalVisible(false);
-                  }}
+                  disabled={saving}
+                  onPress={closeModal}
                 >
                   <Text style={styles.cancelBtnText}>ביטול</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.confirmBtn, saving && styles.disabledBtn]}
                   disabled={saving}
-                  onPress={handleSaveAllDrafts}
+                  onPress={isEditing ? handleSaveEdit : handleSaveAllDrafts}
                 >
                   <Text style={styles.confirmBtnText}>
                     {saving
                       ? "שומר..."
-                      : drafts.length > 0
-                        ? `שמור הכול (${drafts.length + (selectedRabbiId && selectedYeshivaId ? 1 : 0)})`
-                        : "שמור שיבוץ"}
+                      : isEditing
+                        ? "שמור שינויים"
+                        : drafts.length > 0
+                          ? `שמור הכול (${drafts.length + (selectedRabbiId || selectedYeshivaId ? 1 : 0)})`
+                          : "שמור שיבוץ"}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -584,6 +726,24 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
+  dayTopActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  copyBtn: {
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  copyBtnText: {
+    color: Colors.navy,
+    fontSize: 12,
+    fontWeight: "700",
+  },
   selectedDateTitle: { fontSize: 15, fontWeight: "800", color: Colors.navy },
   addBtn: {
     backgroundColor: Colors.navy,
@@ -609,10 +769,25 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     marginBottom: 8,
+    gap: 8,
   },
   assignmentInfo: { flex: 1, gap: 2 },
   assignmentTitle: { fontSize: 14, fontWeight: "700", color: Colors.navy },
   assignmentMeta: { fontSize: 12, color: Colors.brown },
+  assignmentActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  editChip: {
+    backgroundColor: Colors.goldLight,
+    borderWidth: 1,
+    borderColor: Colors.gold,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  editChipText: { color: Colors.brown, fontSize: 12, fontWeight: "700" },
   removeChip: {
     backgroundColor: Colors.dangerLight,
     paddingHorizontal: 10,

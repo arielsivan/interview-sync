@@ -30,7 +30,7 @@ function TopHeader() {
     >
       <View style={styles.brandGroup}>
         <View style={styles.onlineDot} />
-        <Text style={styles.appTitle}>מבחני ישיבה</Text>
+        <Text style={styles.appTitle}>מבחנים</Text>
         <View style={styles.userBadge}>
           <Text style={styles.userBadgeText}>{currentUser.name}</Text>
         </View>

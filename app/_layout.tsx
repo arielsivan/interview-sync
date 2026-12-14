@@ -81,6 +81,6 @@ const styles = StyleSheet.create({
     color: Colors.danger,
     fontSize: 12,
     fontWeight: "700",
-    textAlign: "right",
+    textAlign: "left",
   },
 });

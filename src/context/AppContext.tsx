@@ -64,6 +64,10 @@ interface AppContextValue {
   addAssignment: (
     data: Omit<Assignment, "id" | "coordinatorId" | "createdAt">,
   ) => Promise<{ ok: boolean; error?: string }>;
+  updateAssignment: (
+    id: string,
+    data: Omit<Assignment, "id" | "coordinatorId" | "createdAt">,
+  ) => Promise<{ ok: boolean; error?: string }>;
   deleteAssignment: (id: string) => Promise<void>;
   sendNote: (
     text: string,
@@ -105,7 +109,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [loading, setLoading] = useState(true);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
 
-useEffect(() => {
+  useEffect(() => {
     let unsubs: (() => void)[] = [];
 
     const clearListeners = () => {
@@ -480,6 +484,36 @@ useEffect(() => {
     return { ok: true };
   };
 
+  const updateAssignment = async (
+    id: string,
+    data: Omit<Assignment, "id" | "coordinatorId" | "createdAt">,
+  ) => {
+    // בודקים התנגשות מול כל שיבוץ אחר (לא מול השיבוץ שעורכים)
+    const conflict = assignments.find(
+      (a) =>
+        a.id !== id &&
+        a.rabbiId === data.rabbiId &&
+        a.dateISO === data.dateISO &&
+        a.timeSlot.trim() === data.timeSlot.trim(),
+    );
+
+    if (conflict) {
+      return {
+        ok: false,
+        error: `התנגשות בשיבוץ! הרב ${data.rabbiName} כבר משובץ בתאריך ${data.hebrewDateStr} בשעה ${data.timeSlot} (${conflict.yeshivaName}).`,
+      };
+    }
+
+    await updateDoc(doc(db, "assignments", id), { ...data });
+
+    await sendNote(
+      `${currentUser.name} עדכן את השיבוץ של הרב ${data.rabbiName} לישיבת "${data.yeshivaName}" (${data.studentsCount} תלמידים) בתאריך ${data.hebrewDateStr} בשעה ${data.timeSlot}.`,
+      "yeshiva_update",
+    );
+
+    return { ok: true };
+  };
+
   const deleteAssignment = async (id: string) => {
     await deleteDoc(doc(db, "assignments", id));
   };
@@ -593,6 +627,7 @@ useEffect(() => {
         addExamRequest,
         deleteExamRequest,
         addAssignment,
+        updateAssignment,
         deleteAssignment,
         sendNote,
         deleteNote,

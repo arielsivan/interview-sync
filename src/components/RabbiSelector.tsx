@@ -1,4 +1,11 @@
-import React, { useMemo, useState } from "react";
+import React, {
+    ComponentRef,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   View,
   Text,
@@ -6,6 +13,9 @@ import {
   TouchableOpacity,
   ScrollView,
   StyleSheet,
+  Keyboard,
+  Platform,
+  Dimensions,
 } from "react-native";
 import { Colors } from "../theme/colors";
 import { Rabbi } from "../types";
@@ -16,13 +26,24 @@ interface Props {
   onSelectRabbi: (rabbi: Rabbi) => void;
 }
 
+const DEFAULT_LIST_HEIGHT = 145;
+const MIN_LIST_HEIGHT = 80;
+const MAX_LIST_HEIGHT = 220;
+
 export const RabbiSelector: React.FC<Props> = ({
   rabbis,
   selectedRabbiId,
   onSelectRabbi,
 }) => {
-  const [searchQuery, setSearchQuery] = useState("");
+  // אם כבר נבחר ר״מ (למשל בעריכה), מציגים את שמו בשדה
+  const [searchQuery, setSearchQuery] = useState(
+    () => rabbis.find((r) => r.id === selectedRabbiId)?.name ?? "",
+  );
   const [isOpen, setIsOpen] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [maxListHeight, setMaxListHeight] = useState(DEFAULT_LIST_HEIGHT);
+
+  const wrapperRef = useRef<ComponentRef<typeof View>>(null);
 
   const sortedRabbis = useMemo(() => {
     return [...rabbis]
@@ -55,10 +76,52 @@ export const RabbiSelector: React.FC<Props> = ({
     [sortedRabbis, selectedRabbiId],
   );
 
+  // ---- מעקב אחרי המקלדת, כדי שהרשימה לא תיחבא מאחוריה ----
+  useEffect(() => {
+    const showEvt =
+      Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvt =
+      Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+
+    const showSub = Keyboard.addListener(showEvt, (e) =>
+      setKeyboardHeight(e.endCoordinates?.height ?? 0),
+    );
+    const hideSub = Keyboard.addListener(hideEvt, () => setKeyboardHeight(0));
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
+  // גובה הרשימה = המקום שנשאר בין שדה החיפוש לראש המקלדת
+  const recomputeListHeight = useCallback(() => {
+    wrapperRef.current?.measureInWindow((_x, y, _w, h) => {
+      const windowHeight = Dimensions.get("window").height;
+      const available = windowHeight - keyboardHeight - (y + h) - 56; // 56 = כותרת הרשימה + שוליים
+      setMaxListHeight(
+        Math.max(MIN_LIST_HEIGHT, Math.min(MAX_LIST_HEIGHT, available)),
+      );
+    });
+  }, [keyboardHeight]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    recomputeListHeight();
+    // מדידה חוזרת אחרי שהמסך הספיק לזוז בגלל המקלדת
+    const t = setTimeout(recomputeListHeight, 150);
+    return () => clearTimeout(t);
+  }, [isOpen, keyboardHeight, recomputeListHeight]);
+
+  const closeList = () => {
+    setIsOpen(false);
+    Keyboard.dismiss();
+  };
+
   const handleSelect = (rabbi: Rabbi) => {
     onSelectRabbi(rabbi);
     setSearchQuery(rabbi.name);
-    setIsOpen(false);
+    closeList();
   };
 
   const handleChangeText = (text: string) => {
@@ -79,7 +142,7 @@ export const RabbiSelector: React.FC<Props> = ({
     <View style={styles.container}>
       <Text style={styles.label}>בחר ר״מ בוחן:</Text>
 
-      <View style={styles.inputWrapper}>
+      <View ref={wrapperRef} collapsable={false} style={styles.inputWrapper}>
         <TextInput
           style={styles.input}
           value={searchQuery}
@@ -104,56 +167,70 @@ export const RabbiSelector: React.FC<Props> = ({
       </View>
 
       {isOpen ? (
-        <ScrollView
-          style={styles.suggestionsBox}
-          contentContainerStyle={styles.suggestionsContent}
-          nestedScrollEnabled
-          keyboardShouldPersistTaps="handled"
-        >
-          {filteredSuggestions.length === 0 ? (
-            <Text style={styles.emptyText}>לא נמצא ר״מ התואם לחיפוש</Text>
-          ) : (
-            filteredSuggestions.map((rabbi) => {
-              const isSelected = rabbi.id === selectedRabbiId;
-              return (
-                <TouchableOpacity
-                  key={rabbi.id}
-                  style={[
-                    styles.suggestionRow,
-                    isSelected && styles.suggestionRowSelected,
-                  ]}
-                  onPress={() => handleSelect(rabbi)}
-                >
-                  <View style={styles.suggestionMain}>
-                    <Text
-                      style={[
-                        styles.rabbiName,
-                        isSelected && styles.rabbiNameSelected,
-                      ]}
-                    >
-                      הרב {rabbi.name}
-                    </Text>
-                    {rabbi.availabilityNotes ? (
-                      <Text style={styles.availNote} numberOfLines={1}>
-                        {rabbi.availabilityNotes}
-                      </Text>
-                    ) : null}
-                  </View>
+        <View style={styles.suggestionsBox}>
+          <View style={styles.suggestionsHeader}>
+            <Text style={styles.suggestionsCount}>
+              {filteredSuggestions.length} ר״מים
+            </Text>
+            <TouchableOpacity
+              onPress={closeList}
+              hitSlop={{ top: 8, bottom: 8, left: 12, right: 12 }}
+            >
+              <Text style={styles.closeText}>סגור ✕</Text>
+            </TouchableOpacity>
+          </View>
 
-                  <View style={styles.priorityPill}>
-                    <Text style={styles.priorityText}>
-                      {rabbi.priority === 1
-                        ? "גבוה"
-                        : rabbi.priority === 2
-                          ? "בינוני"
-                          : "נמוך"}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              );
-            })
-          )}
-        </ScrollView>
+          <ScrollView
+            style={{ maxHeight: maxListHeight }}
+            contentContainerStyle={styles.suggestionsContent}
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+          >
+            {filteredSuggestions.length === 0 ? (
+              <Text style={styles.emptyText}>לא נמצא ר״מ התואם לחיפוש</Text>
+            ) : (
+              filteredSuggestions.map((rabbi) => {
+                const isSelected = rabbi.id === selectedRabbiId;
+                return (
+                  <TouchableOpacity
+                    key={rabbi.id}
+                    style={[
+                      styles.suggestionRow,
+                      isSelected && styles.suggestionRowSelected,
+                    ]}
+                    onPress={() => handleSelect(rabbi)}
+                  >
+                    <View style={styles.suggestionMain}>
+                      <Text
+                        style={[
+                          styles.rabbiName,
+                          isSelected && styles.rabbiNameSelected,
+                        ]}
+                      >
+                        הרב {rabbi.name}
+                      </Text>
+                      {rabbi.availabilityNotes ? (
+                        <Text style={styles.availNote} numberOfLines={1}>
+                          {rabbi.availabilityNotes}
+                        </Text>
+                      ) : null}
+                    </View>
+
+                    <View style={styles.priorityPill}>
+                      <Text style={styles.priorityText}>
+                        {rabbi.priority === 1
+                          ? "גבוה"
+                          : rabbi.priority === 2
+                            ? "בינוני"
+                            : "נמוך"}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })
+            )}
+          </ScrollView>
+        </View>
       ) : null}
     </View>
   );
@@ -168,11 +245,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
     color: Colors.navy,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   inputWrapper: {
-    flexDirection: "row-reverse",
+    direction: "rtl",
+    flexDirection: "row",
     alignItems: "center",
     backgroundColor: Colors.background,
     borderWidth: 1,
@@ -185,7 +263,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 14,
     color: Colors.textDark,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   clearBtn: {
@@ -199,23 +277,45 @@ const styles = StyleSheet.create({
     color: Colors.textMuted,
   },
   suggestionsBox: {
-    maxHeight: 145,
+    direction: "rtl",
     backgroundColor: Colors.card,
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: 12,
+    overflow: "hidden",
+  },
+  suggestionsHeader: {
     direction: "rtl",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    backgroundColor: Colors.cardMuted,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+  },
+  suggestionsCount: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: Colors.brown,
+    writingDirection: "rtl",
+  },
+  closeText: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: Colors.navy,
+    writingDirection: "rtl",
   },
   suggestionsContent: {
     paddingVertical: 2,
     direction: "rtl",
   },
-
   emptyText: {
     padding: 10,
     fontSize: 12,
     color: Colors.textMuted,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   suggestionRow: {
@@ -229,7 +329,6 @@ const styles = StyleSheet.create({
     borderBottomColor: Colors.border,
     gap: 8,
   },
-
   suggestionRowSelected: {
     backgroundColor: Colors.goldLight,
   },
@@ -242,7 +341,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "800",
     color: Colors.navy,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   rabbiNameSelected: {
@@ -251,7 +350,7 @@ const styles = StyleSheet.create({
   availNote: {
     fontSize: 11,
     color: Colors.brown,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   priorityPill: {
@@ -264,7 +363,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "800",
     color: Colors.navy,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
 });
