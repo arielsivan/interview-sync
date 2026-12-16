@@ -669,7 +669,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "800",
     color: Colors.navy,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   manageYeshivotBtn: {
@@ -706,20 +706,20 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "700",
     color: Colors.navy,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   mutedText: {
     fontSize: 12,
     color: Colors.textMuted,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   editingYeshiva: {
     fontSize: 14,
     fontWeight: "800",
     color: Colors.brown,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   input: {
@@ -769,7 +769,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "700",
     color: Colors.brown,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   primaryBtn: {
@@ -813,7 +813,7 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: Colors.navy,
     flex: 1,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   reqMeta: {
@@ -850,13 +850,13 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "800",
     color: Colors.navy,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   requestDays: {
     fontSize: 12,
     color: Colors.brown,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   slotActions: {
@@ -903,7 +903,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "800",
     color: Colors.brown,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   assignedStatsDone: {
@@ -912,14 +912,14 @@ const styles = StyleSheet.create({
   noRabbiText: {
     fontSize: 11,
     color: Colors.textMuted,
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   rabbiLine: {
     fontSize: 12,
     color: Colors.navy,
     fontWeight: "600",
-    textAlign: "right",
+    textAlign: "left",
     writingDirection: "rtl",
   },
   copyBtn: {
